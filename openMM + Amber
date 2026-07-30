@@ -1,0 +1,166 @@
+#### openMM
+import openmm as mm
+import openmm.app as app
+import openmm.unit as unit
+import sys
+
+print("1. 正在读取本地的泛素蛋白质 PDB 文件...")
+# 加载你本地的泛素文件
+pdb = app.PDBFile('1ubq-2.pdb')
+
+print("2. 正在加载生物大分子力场参数规则...")
+# 加载最经典的 Amber14 蛋白质力场和 TIP3P 水模型力场
+forcefield = app.ForceField('amber14-all.xml', 'amber14/tip3p.xml')
+
+print("3. 正在自动加水溶剂化并加入生理盐水离子...")
+modeller = app.Modeller(pdb.topology, pdb.positions)
+
+# padding=1.0*unit.nanometers 确保蛋白质距离边界至少有 1 纳米的缓冲区
+# ionicStrength=0.15*unit.molar 自动加入氯化钠(NaCl)来模拟真实生物体内的离子强度并中和电荷
+modeller.addSolvent(forcefield, padding=1.0*unit.nanometers, ionicStrength=0.15*unit.molar)
+
+print("4. 正在构建统一的大型三维受力系统方程...")
+# 因为这是一个大型的周期性水盒子，长程静电必须使用经典的 PME (Particle Mesh Ewald) 算法
+# 截断距离设为标准的 1.0 纳米
+system = forcefield.createSystem(
+    modeller.topology,
+    nonbondedMethod=app.PME,
+    nonbondedCutoff=1.0*unit.nanometers,
+    constraints=app.HBonds
+)
+
+print("5. 正在配置积分器 (300K 房间温度的 Langevin 动力学)...")
+integrator = mm.LangevinMiddleIntegrator(
+    300 * unit.kelvin,       # 模拟温度 300 K
+    1.0 / unit.picosecond,   # 摩擦系数
+    2.0 * unit.femtoseconds  # 步长为 2 飞秒
+)
+
+print("6. 正在初始化 OpenMM 模拟核心引擎...")
+simulation = app.Simulation(modeller.topology, system, integrator)
+simulation.context.setPositions(modeller.positions)
+
+print("7. 正在进行全系统能量最小化（大分子体系可能需要几十秒，请稍候）...")
+simulation.minimizeEnergy()
+
+# 屏幕输出记录器：每 50 步在终端屏幕上打印一次当前状态
+simulation.reporters.append(app.StateDataReporter(
+    sys.stdout, 50, step=True, potentialEnergy=True, temperature=True
+))
+
+# 轨迹视频记录器：每 50 步把原子的坐标写入一个 DCD 文件
+# 模拟结束后，你可以把这个 'ubiquitin_movie.dcd' 和你的 '1ubq-2.pdb' 一起拖进 VMD 或 PyMOL 软件里看动画
+simulation.reporters.append(app.DCDReporter('ubiquitin_movie.dcd', 50))
+
+print("\n开始运行泛素蛋白在水溶液中的动力学模拟（共 250 步）：")
+simulation.step(250)
+print("\n成功！蛋白质分子动力学模拟顺利跑通。去你的文件夹里看看，已经生成了 'ubiquitin_movie.dcd'。")
+
+
+
+
+
+###############################################
+## Amber#####################################
+第一阶段：用 tleap 构建拓扑与水盒子tleap 是 AmberTools 的核心建模工具，专门用来把 PDB 文件包装成带有力场、水和离子的系统。在你的终端中，创建一个名为 build_system.leap 的文本文档，写入以下命令：text# 1. 加载 Amber14 蛋白质力场和 TIP3P 水力场规则
+source leaprc.protein.ff14SB
+source leaprc.water.tip3p
+
+# 2. 读入你的本地泛素 PDB 文件
+protein = loadpdb 1ubq-2.pdb
+
+# 3. 在蛋白质周围包上一层 10 埃 (1.0 纳米) 厚的立方体水盒子
+solvateBox protein TIP3PBOX 10.0
+
+# 4. 自动加入反离子（Na+ 或 Cl-）将系统的净电荷完全中和成 0
+addIons protein Na+ 0
+addIons protein Cl- 0
+
+# 5. 导出 AMBER 核心运行文件：拓扑参数文件 (.prmtop) 和 初始坐标文件 (.inpcrd)
+saveAmberParm protein system.prmtop system.inpcrd
+
+# 6. 退出建模器
+quit
+```
+
+**执行建模命令：**
+在终端里运行这一行代码，`tleap` 就会瞬间帮你把水加好：
+```bash
+tleap -f build_system.leap
+```
+运行结束后，你的目录下会多出 `system.prmtop` 和 `system.inpcrd` 两个核心输入文件。
+
+---
+
+### 第二阶段：编写控制文件并用 `sander` 运行模拟
+
+在 AMBER 中，模拟的物理规则（温度、步长、步数、截断距离等）是用一个后缀为 `.in` 的纯控制文本定义的。
+
+#### 1. 编写能量最小化控制文件 (`min.in`)
+刚加完水的系统需要先消除可能存在的原子重叠（碰撞），否则模拟会直接炸开。创建一个名为 `min.in` 的文件：
+
+```text
+Minimize the system before MD
+ &cntrl
+  imin=1,         ! imin=1 意味着只做能量最小化，不走时间步
+  maxcyc=500,     ! 最大循环 500 步
+  ncyc=200,       ! 前 200 步采用最速下降法，随后自动切换为共轭梯度法
+  ntpr=50,        ! 每 50 步往日志里打印一次能量
+  ntb=1,          ! 开启恒容周期性边界条件
+  cut=10.0,       ! 非键非键截断距离为 10.0 埃 (1.0 nm)
+ /
+```
+
+#### 2. 编写正式分子动力学控制文件 (`md.in`)
+能量优化完后，就可以开始走时间步了。创建一个名为 `md.in` 的文件：
+
+```text
+Production MD running for 250 steps
+ &cntrl
+  imin=0,         ! imin=0 开启正式的分子动力学（MD）模拟
+  nstlim=250,     ! 运行 250 步
+  dt=0.002,       ! 时间步长为 0.002 皮秒 (即 2 飞秒)
+  ntb=1,          ! 开启恒容周期边界 (NVT 系综)
+  cut=10.0,       ! 非键非键截断距离 10.0 埃
+  ntc=2, ntf=2,   ! 开启 SHAKE 算法约束含氢原子的键 (步长 2fs 的前置条件)
+  ntt=3, temp0=300.0, gamma_ln=1.0, ! 开启 Langevin 控温器，目标温度设为 300K
+  ntpr=50,        ! 每 50 步向日志输出一次能量和温度状态
+  ntwx=50,        ! 每 50 步把原子的坐标写进视频轨迹文件 (.nc)
+ /
+```
+
+---
+
+### 终端运行指令
+
+一切就绪后，你不需要进入 Python 解释器，而是直接在你笔记本的 **Linux Bash 终端**中连续敲入这两条 AMBER 内置的核心计算程序（以自带的 CPU 串行引擎 `sander` 为例）：
+
+```bash
+# Step A: 运行能量最小化
+sander -O -i min.in -p system.prmtop -c system.inpcrd -o min.out -r min.rst7
+
+# Step B: 读取最小化之后的最终坐标 (min.rst7)，启动正式的动力学模拟！
+sander -O -i md.in -p system.prmtop -c min.rst7 -o md.out -x md_movie.nc -r md.rst7
+```
+
+#### 🛠 参数参数含义拆解：
+* **`-O`**：覆盖已存在的同名输出文件。
+* **`-i`**：读入刚才写好的控制文件 (`min.in` 或 `md.in`)。
+* **`-p`**：读入系统的拓扑力场结构 (`system.prmtop`)。
+* **`-c`**：读入当前原子的三维位置坐标 (`system.inpcrd` 或 `min.rst7`)。
+* **`-o`**：输出人类可读的文字状态日志（你可以通过 `cat md.out` 随时查看能量和温度变化）。
+* **`-x`**：生成的二进制轨迹文件（NetCDF 格式的 `md_movie.nc`），等同于 OpenMM 里生成的 `.dcd`，可以直接拖进 VMD 软件里开成酷炫的分子运动动画！
+* **`-r`**：模拟结束那一刻的断点重启文件 (`md.rst7`)，如果你的笔记本突然没电了，可以用它做断点续传。
+
+###################################################
+###### 
+
+
+
+
+
+
+
+
+
+
