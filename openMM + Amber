@@ -288,6 +288,12 @@ Minimize the system before MD
   cut=10.0,       ! 非键非键截断距离为 10.0 埃 (1.0 nm)
  /
 ```
+```bash
+# Step A: 运行能量最小化
+sander -O -i min.in -p system.prmtop -c system.inpcrd -o min.out -r min.rst7
+
+(if no nvt and npt, then  # Step B: 读取最小化之后的最终坐标 (min.rst7)，启动正式的动力学模拟！
+sander -O -i md.in -p system.prmtop -c min.rst7 -o md.out -x md_movie.nc -r md.rst7
 
 #### 2. 编写正式分子动力学控制文件 (`md.in`)
 能量优化完后，就可以开始走时间步了。创建一个名为 `md.in` 的文件：
@@ -296,7 +302,7 @@ Minimize the system before MD
 Production MD running for 250 steps
  &cntrl
   imin=0,         ! imin=0 开启正式的分子动力学（MD）模拟
-  nstlim=250,     ! 运行 250 步
+  nstlim=5000000,     ! 运行 5000000 步
   dt=0.002,       ! 时间步长为 0.002 皮秒 (即 2 飞秒)
   ntb=1,          ! 开启恒容周期边界 (NVT 系综)
   cut=10.0,       ! 非键非键截断距离 10.0 埃
@@ -307,19 +313,158 @@ Production MD running for 250 steps
  /
 ```
 
+```) 
+
+###########################
+
+
+Now with the new add NVT and NPT
+
+nvt.in
+NVT equilibration
+
+&cntrl
+ imin=0,
+
+ nstlim=50000,
+ dt=0.002,
+
+ ntc=2,
+ ntf=2,
+
+ ntb=1,
+
+ ntt=3,
+ temp0=300.0,
+ gamma_ln=1.0,
+
+ ntpr=500,
+ ntwx=500,
+
+ /
+
+运行：
+
+sander -O \
+-i nvt.in \
+-p system.prmtop \
+-c min.rst7 \
+-o nvt.out \
+-r nvt.rst7 \
+-x nvt.nc
+
+得到：
+
+nvt.rst7
+nvt.nc
+
+#########################
+
+npt.in
+
+关键区别：
+
+ntb=2
+
+表示：
+
+constant pressure
+
+NPT equilibration
+
+&cntrl
+
+ imin=0,
+
+ nstlim=250000,
+ dt=0.002,
+
+ ntc=2,
+ ntf=2,
+
+ ntb=2,
+
+ ntp=1,
+
+ pres0=1.0,
+
+ taup=2.0,
+
+ ntt=3,
+ temp0=300.0,
+ gamma_ln=1.0,
+
+ ntpr=1000,
+ ntwx=1000,
+
+/
+
+运行：
+
+sander -O \
+-i npt.in \
+-p system.prmtop \
+-c nvt.rst7 \
+-o npt.out \
+-r npt.rst7 \
+-x npt.nc
+
+##################################################
+
+
+
 ---
 
 ### 终端运行指令
 
 一切就绪后，你不需要进入 Python 解释器，而是直接在你笔记本的 **Linux Bash 终端**中连续敲入这两条 AMBER 内置的核心计算程序（以自带的 CPU 串行引擎 `sander` 为例）：
 
-```bash
-# Step A: 运行能量最小化
-sander -O -i min.in -p system.prmtop -c system.inpcrd -o min.out -r min.rst7
 
-# Step B: 读取最小化之后的最终坐标 (min.rst7)，启动正式的动力学模拟！
-sander -O -i md.in -p system.prmtop -c min.rst7 -o md.out -x md_movie.nc -r md.rst7
-```
+
+
+
+############################################## for md.in
+
+
+Production MD
+
+&cntrl
+
+ imin=0,
+
+ nstlim=5000000,
+ dt=0.002,
+
+ ntc=2,
+ ntf=2,
+
+ ntb=2,
+ ntp=1,
+
+ pres0=1.0,
+
+ ntt=3,
+ temp0=300.0,
+ gamma_ln=1.0,
+
+ ntpr=5000,
+ ntwx=5000,
+
+/
+
+运行：
+
+sander -O \
+-i prod.in \
+-p system.prmtop \
+-c npt.rst7 \
+-o prod.out \
+-x prod.nc \
+-r prod.rst7
+
+
+
+
 
 #### 🛠 参数参数含义拆解：
 * **`-O`**：覆盖已存在的同名输出文件。
