@@ -1,61 +1,239 @@
-#### openMM
+import sys
+
 import openmm as mm
 import openmm.app as app
 import openmm.unit as unit
-import sys
+
 
 print("1. 正在读取本地的泛素蛋白质 PDB 文件...")
-# 加载你本地的泛素文件
-pdb = app.PDBFile('1ubq-2.pdb')
+pdb = app.PDBFile("1ubq-2.pdb")
 
-print("2. 正在加载生物大分子力场参数规则...")
-# 加载最经典的 Amber14 蛋白质力场和 TIP3P 水模型力场
-forcefield = app.ForceField('amber14-all.xml', 'amber14/tip3p.xml')
+print("2. 正在加载 Amber14 力场...")
+forcefield = app.ForceField(
+    "amber14-all.xml",
+    "amber14/tip3p.xml"
+)
 
-print("3. 正在自动加水溶剂化并加入生理盐水离子...")
-modeller = app.Modeller(pdb.topology, pdb.positions)
+print("2.5 正在自动添加氢原子...")
+modeller = app.Modeller(
+    pdb.topology,
+    pdb.positions
+)
+modeller.addHydrogens(forcefield)
 
-# padding=1.0*unit.nanometers 确保蛋白质距离边界至少有 1 纳米的缓冲区
-# ionicStrength=0.15*unit.molar 自动加入氯化钠(NaCl)来模拟真实生物体内的离子强度并中和电荷
-modeller.addSolvent(forcefield, padding=1.0*unit.nanometers, ionicStrength=0.15*unit.molar)
+print("3. 正在自动加水并加入 0.15 M 生理盐水...")
+modeller.addSolvent(
+    forcefield,
+    padding=1.0 * unit.nanometers,
+    ionicStrength=0.15 * unit.molar
+)
 
-print("4. 正在构建统一的大型三维受力系统方程...")
-# 因为这是一个大型的周期性水盒子，长程静电必须使用经典的 PME (Particle Mesh Ewald) 算法
-# 截断距离设为标准的 1.0 纳米
+print("4. 正在创建模拟系统...")
+
 system = forcefield.createSystem(
     modeller.topology,
     nonbondedMethod=app.PME,
-    nonbondedCutoff=1.0*unit.nanometers,
+    nonbondedCutoff=1.0 * unit.nanometers,
     constraints=app.HBonds
 )
 
-print("5. 正在配置积分器 (300K 房间温度的 Langevin 动力学)...")
-integrator = mm.LangevinMiddleIntegrator(
-    300 * unit.kelvin,       # 模拟温度 300 K
-    1.0 / unit.picosecond,   # 摩擦系数
-    2.0 * unit.femtoseconds  # 步长为 2 飞秒
+print("5. 创建 Langevin 积分器...")
+
+integrator = mm.LangevinIntegrator(
+    300 * unit.kelvin,
+    1 / unit.picosecond,
+    0.002 * unit.picoseconds
 )
 
-print("6. 正在初始化 OpenMM 模拟核心引擎...")
-simulation = app.Simulation(modeller.topology, system, integrator)
+print("5.5 添加 Monte Carlo Barostat...")
+
+barostat = mm.MonteCarloBarostat(
+    1.0 * unit.atmospheres,
+    300 * unit.kelvin
+)
+
+system.addForce(barostat)
+
+# NVT阶段关闭Barostat
+barostat.setFrequency(0)
+
+print("6. 初始化 Simulation...")
+
+simulation = app.Simulation(
+    modeller.topology,
+    system,
+    integrator
+)
+
 simulation.context.setPositions(modeller.positions)
 
-print("7. 正在进行全系统能量最小化（大分子体系可能需要几十秒，请稍候）...")
+app.PDBFile.writeFile(
+    simulation.topology,
+    modeller.positions,
+    open("solvated_system.pdb", "w")
+)
+
+####################################################
+# Energy Minimization
+####################################################
+
+print("7. 能量最小化...")
+
 simulation.minimizeEnergy()
 
-# 屏幕输出记录器：每 50 步在终端屏幕上打印一次当前状态
-simulation.reporters.append(app.StateDataReporter(
-    sys.stdout, 50, step=True, potentialEnergy=True, temperature=True
-))
+print("初始化 Maxwell-Boltzmann 速度...")
 
-# 轨迹视频记录器：每 50 步把原子的坐标写入一个 DCD 文件
-# 模拟结束后，你可以把这个 'ubiquitin_movie.dcd' 和你的 '1ubq-2.pdb' 一起拖进 VMD 或 PyMOL 软件里看动画
-simulation.reporters.append(app.DCDReporter('ubiquitin_movie.dcd', 50))
+simulation.context.setVelocitiesToTemperature(
+    300 * unit.kelvin
+)
 
-print("\n开始运行泛素蛋白在水溶液中的动力学模拟（共 250 步）：")
+####################################################
+# Quick test
+####################################################
+
+print("\n开始250步测试模拟...")
+
+simulation.reporters.clear()
+
+simulation.reporters.append(
+    app.StateDataReporter(
+        sys.stdout,
+        50,
+        step=True,
+        potentialEnergy=True,
+        temperature=True,
+    )
+)
+
+simulation.reporters.append(
+    app.DCDReporter(
+        "ubiquitin_movie.dcd",
+        50
+    )
+)
+
 simulation.step(250)
-print("\n成功！蛋白质分子动力学模拟顺利跑通。去你的文件夹里看看，已经生成了 'ubiquitin_movie.dcd'。")
 
+print("250步测试完成。")
+
+####################################################
+# NVT
+####################################################
+
+print("\n8. 开始 NVT 平衡 (5000 steps)...")
+
+simulation.reporters.clear()
+
+simulation.reporters.append(
+    app.StateDataReporter(
+        sys.stdout,
+        1000,
+        step=True,
+        time=True,
+        potentialEnergy=True,
+        kineticEnergy=True,
+        totalEnergy=True,
+        temperature=True,
+        speed=True,
+    )
+)
+
+simulation.reporters.append(
+    app.CheckpointReporter(
+        "restart.chk",
+        5000
+    )
+)
+
+simulation.step(5000)
+
+####################################################
+# NPT
+####################################################
+
+print("\n9. 开始 NPT 平衡 (5000 steps)...")
+
+barostat.setFrequency(25)
+
+simulation.context.reinitialize(
+    preserveState=True
+)
+
+simulation.reporters.clear()
+
+simulation.reporters.append(
+    app.StateDataReporter(
+        sys.stdout,
+        1000,
+        step=True,
+        time=True,
+        potentialEnergy=True,
+        kineticEnergy=True,
+        totalEnergy=True,
+        temperature=True,
+        density=True,
+        volume=True,
+        speed=True,
+    )
+)
+
+simulation.reporters.append(
+    app.CheckpointReporter(
+        "restart.chk",
+        5000
+    )
+)
+
+simulation.step(5000)
+
+####################################################
+# Production
+####################################################
+
+print("\n10. 开始 Production MD (50000 steps)...")
+
+simulation.reporters.clear()
+
+simulation.reporters.append(
+    app.StateDataReporter(
+        sys.stdout,
+        500,
+        step=True,
+        time=True,
+        potentialEnergy=True,
+        kineticEnergy=True,
+        totalEnergy=True,
+        temperature=True,
+        density=True,
+        volume=True,
+        speed=True,
+    )
+)
+
+simulation.reporters.append(
+    app.DCDReporter(
+        "ubiquitin_production.dcd",
+        500
+    )
+)
+
+simulation.reporters.append(
+    app.CheckpointReporter(
+        "restart.chk",
+        5000
+    )
+)
+
+simulation.step(50000)
+
+print("\n========================================")
+print("模拟全部完成！")
+print("生成文件：")
+print("  solvated_system.pdb")
+print("  ubiquitin_movie.dcd")
+print("  ubiquitin_production.dcd")
+print("  restart.chk")
+print("========================================")
 
 
 
